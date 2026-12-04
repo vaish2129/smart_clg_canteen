@@ -1,0 +1,24 @@
+services:
+  - type: web
+    name: campus-cravings
+    runtime: docker
+    plan: 0.5c-512mb
+    region: singapore
+    healthCheckPath: /
+    envVars:
+      - key: PORT
+        value: "10000"
+      - key: CANTEEN_DATA_FILE
+        value: /var/data/canteen-data.json
+      - key: CANTEEN_ADMIN_USERNAME
+        sync: false
+      - key: CANTEEN_ADMIN_PASSWORD
+        sync: false
+      - key: CANTEEN_STAFF_USERNAME
+        sync: false
+      - key: CANTEEN_STAFF_PASSWORD
+        sync: false
+    disk:
+      name: canteen-data
+      mountPath: /var/data
+      sizeGB: 1

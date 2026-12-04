@@ -19,6 +19,7 @@
       </a>
       <div class="nav-links" id="nav-links">
         <a class="nav-link active" href="#menu">Menu</a>
+        <button class="nav-link" id="suggestions-link" data-role="STUDENT" type="button" hidden>Suggest a dish</button>
         <button class="nav-link" id="orders-link" data-role="STUDENT" type="button" hidden>My orders</button>
         <button class="nav-link" id="staff-orders-link" data-role="STAFF" type="button" hidden>Order desk</button>
         <button class="nav-link" id="admin-toggle" data-role="ADMIN" type="button" hidden>Admin desk</button>
@@ -79,6 +80,19 @@
       <div class="empty-state" id="menu-empty" hidden><span>🍽️</span><h3>No bites found</h3><p>Try another search or category.</p></div>
     </section>
 
+    <section class="suggestions-section page-shell" id="suggestions-section" data-role="STUDENT" hidden>
+      <div class="section-heading compact-heading">
+        <div><div class="eyebrow">YOU HELP PICK WHAT'S NEXT</div><h2>Vote for a <span>dish.</span></h2></div>
+        <p>Suggest a canteen favourite and vote for ideas from other students.</p>
+      </div>
+      <form class="item-form suggestion-form" id="suggestion-form">
+        <label>Dish name<input id="suggestion-name" name="name" required maxlength="60" placeholder="e.g. Hakka noodles"></label>
+        <label>Category<select id="suggestion-category" name="category" required><option>Breakfast</option><option>Lunch</option><option>Snacks</option><option>Drinks</option></select></label>
+        <button class="primary-button" type="submit">Suggest dish <span>＋</span></button>
+      </form>
+      <div class="suggestion-list" id="suggestion-list" aria-live="polite"></div>
+    </section>
+
     <section class="orders-section page-shell" id="orders-section">
       <div class="section-heading compact-heading">
         <div><div class="eyebrow">YOUR TASTY TIMELINE</div><h2>Order <span>history.</span></h2></div>
@@ -103,6 +117,7 @@
               <label>Category<select id="item-category" name="category" required><option>Breakfast</option><option>Lunch</option><option>Snacks</option><option>Drinks</option></select></label>
               <label>Price (₹)<input id="item-price" name="price" type="number" min="0" step="0.01" required placeholder="60"></label>
             </div>
+            <label>Available portions<input id="item-stock" name="stock" type="number" min="0" max="100000" step="1" value="1" required></label>
             <label>Description<input id="item-description" name="description" required maxlength="140" placeholder="A short tasty description"></label>
             <label>Image URL<input id="item-image" name="image" type="url" required placeholder="https://..."></label>
             <div class="form-actions"><button class="primary-button" id="item-submit" type="submit">Add item <span>＋</span></button><button class="text-button" id="item-cancel" type="button" hidden>Cancel edit</button></div>
@@ -112,6 +127,13 @@
         <div class="admin-card">
           <div class="admin-card-heading"><div><div class="eyebrow">ORDER QUEUE</div><h3>Recent orders</h3></div><span class="admin-icon">↗</span></div>
           <div class="admin-orders" id="admin-orders"></div>
+        </div>
+        <div class="admin-card">
+          <div class="admin-card-heading"><div><div class="eyebrow">STUDENT FEEDBACK</div><h3>Demand insights</h3></div><span class="admin-icon">✦</span></div>
+          <h4 class="demand-heading">Most requested dishes</h4>
+          <div class="demand-list" id="admin-demand-suggestions"></div>
+          <h4 class="demand-heading">Most ordered dishes</h4>
+          <div class="demand-list" id="admin-popular-items"></div>
         </div>
       </div>
       <p class="admin-disclaimer">Starter credentials are for local testing only. Do not reuse them outside this demo.</p>
@@ -168,7 +190,6 @@
         <label for="staff-password">Password</label>
         <input id="staff-password" name="password" type="password" autocomplete="current-password" maxlength="100" placeholder="Enter your password" required>
         <button class="primary-button login-submit" type="submit">Sign in as staff <span>→</span></button>
-        <p class="login-hint demo-credentials">Demo login: <strong>staff</strong> / <strong>staff123</strong></p>
       </form>
       <form class="login-form" id="admin-login-form" hidden>
         <label for="admin-username">Admin username</label>
@@ -176,7 +197,6 @@
         <label for="admin-password">Password</label>
         <input id="admin-password" name="password" type="password" autocomplete="current-password" maxlength="100" placeholder="Enter your password" required>
         <button class="primary-button login-submit" type="submit">Sign in as admin <span>→</span></button>
-        <p class="login-hint demo-credentials">Demo login: <strong>admin</strong> / <strong>admin123</strong></p>
       </form>
       <form class="login-form" id="student-register-form" hidden>
         <label for="register-email">College email address</label>

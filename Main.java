@@ -27,7 +27,8 @@ import javax.crypto.SecretKeyFactory;
 import javax.crypto.spec.PBEKeySpec;
 
 public class Main {
-    private static final int PORT = Integer.parseInt(environmentValue("CANTEEN_PORT", "8080"));
+    private static final int PORT = Integer.parseInt(environmentValue("PORT",
+            environmentValue("CANTEEN_PORT", "8080")));
     private static final Path DATA_FILE = Paths.get(environmentValue("CANTEEN_DATA_FILE", "canteen-data.json"));
     private static final Store STORE = new Store();
     private static final SecureRandom RANDOM = new SecureRandom();
@@ -41,9 +42,13 @@ public class Main {
         server.setExecutor(Executors.newCachedThreadPool());
         server.start();
         System.out.println("College Canteen is running at http://localhost:" + PORT);
-        System.out.println("Demo admin login: admin / admin123");
-        System.out.println("Demo staff login: staff / staff123");
-        System.out.println("Change the demo passwords before using this beyond a local project.");
+        if (isRenderDeployment()) {
+            System.out.println("Public deployment: admin and staff credentials loaded from environment.");
+        } else {
+            System.out.println("Demo admin login: admin / admin123");
+            System.out.println("Demo staff login: staff / staff123");
+            System.out.println("Change the demo passwords before using this beyond a local project.");
+        }
         System.out.println("Stop the server with Ctrl+C.");
     }
 
@@ -110,6 +115,10 @@ public class Main {
             setSessionCookie(exchange, user);
             sendJson(exchange, 200, user);
         } else if ("/api/auth/forgot-password".equals(path) && "POST".equals(method)) {
+            if (isRenderDeployment()) {
+                sendJson(exchange, 503, error("Password reset is unavailable until email delivery is configured. Contact canteen staff."));
+                return;
+            }
             sendJson(exchange, 200, STORE.requestPasswordReset(readJson(exchange)));
         } else if ("/api/auth/reset-password".equals(path) && "POST".equals(method)) {
             sendJson(exchange, 200, STORE.resetStudentPassword(readJson(exchange)));
@@ -133,6 +142,27 @@ public class Main {
             if (session != null) {
                 sendJson(exchange, 201, STORE.placeOrder(readJson(exchange), session.identity));
             }
+        } else if ("/api/suggestions".equals(path) && "GET".equals(method)) {
+            Session session = requireRole(exchange, "STUDENT", "STAFF", "ADMIN");
+            if (session != null) {
+                sendJson(exchange, 200, STORE.getSuggestions(session));
+            }
+        } else if ("/api/suggestions".equals(path) && "POST".equals(method)) {
+            Session session = requireRole(exchange, "STUDENT");
+            if (session != null) {
+                sendJson(exchange, 201, STORE.addSuggestion(readJson(exchange), session.identity));
+            }
+        } else if (path.startsWith("/api/suggestions/") && path.endsWith("/vote")) {
+            Session session = requireRole(exchange, "STUDENT");
+            if (session == null) {
+                return;
+            }
+            if (!"POST".equals(method)) {
+                sendJson(exchange, 405, error("Method not allowed"));
+                return;
+            }
+            String id = path.substring("/api/suggestions/".length(), path.length() - "/vote".length());
+            sendJson(exchange, 200, STORE.voteForSuggestion(id, session.identity));
         } else if ("/api/admin/items".equals(path) && "POST".equals(method)) {
             if (requireRole(exchange, "ADMIN") != null) {
                 sendJson(exchange, 201, STORE.saveItem(readJson(exchange), null));
@@ -164,7 +194,27 @@ public class Main {
     private static void setSessionCookie(HttpExchange exchange, Map<String, Object> user) {
         String token = createSession(user);
         exchange.getResponseHeaders().add("Set-Cookie", "CANTEEN_SESSION=" + token
-                + "; Path=/; Max-Age=28800; HttpOnly; SameSite=Strict");
+                + "; Path=/; Max-Age=28800; HttpOnly; SameSite=Strict"
+                + (isRenderDeployment() ? "; Secure" : ""));
+    }
+
+    private static boolean isRenderDeployment() {
+        return "true".equalsIgnoreCase(System.getenv("RENDER"));
+    }
+
+    private static String deploymentCredential(String key, String localDefault, boolean password) {
+        String value = System.getenv(key);
+        if (isRenderDeployment() && (value == null || value.trim().isEmpty())) {
+            throw new IllegalStateException("Set " + key + " in the hosting environment before starting the public service");
+        }
+        value = value == null || value.trim().isEmpty() ? localDefault : value.trim();
+        if (password && isRenderDeployment() && value.length() < 12) {
+            throw new IllegalStateException(key + " must be at least 12 characters for a public deployment");
+        }
+        if (!password && isRenderDeployment() && value.length() < 3) {
+            throw new IllegalStateException(key + " must be at least 3 characters for a public deployment");
+        }
+        return value;
     }
 
     private static String createSession(Map<String, Object> user) {
@@ -301,39 +351,114 @@ public class Main {
     private static class Store {
         private final List<Map<String, Object>> items = new ArrayList<Map<String, Object>>();
         private final List<Map<String, Object>> orders = new ArrayList<Map<String, Object>>();
+        private final List<Map<String, Object>> suggestions = new ArrayList<Map<String, Object>>();
         private final List<Map<String, Object>> accounts = new ArrayList<Map<String, Object>>();
         private final Map<String, PasswordReset> passwordResets = new LinkedHashMap<String, PasswordReset>();
         private int nextItemId = 9;
         private int nextOrderId = 1;
+        private int nextSuggestionId = 1;
 
         synchronized void load() throws IOException {
             if (Files.exists(DATA_FILE)) {
                 Map<String, Object> saved = castMap(Json.parse(new String(Files.readAllBytes(DATA_FILE), StandardCharsets.UTF_8)));
                 items.clear();
                 orders.clear();
+                suggestions.clear();
                 for (Object item : listValue(saved.get("items"))) {
-                    items.add(castMap(item));
+                    Map<String, Object> menuItem = castMap(item);
+                    if (!menuItem.containsKey("stock")) {
+                        menuItem.put("stock", 1);
+                    } else {
+                        menuItem.put("stock", stockValue(menuItem.get("stock")));
+                    }
+                    items.add(menuItem);
                 }
                 for (Object order : listValue(saved.get("orders"))) {
                     orders.add(castMap(order));
+                }
+                for (Object suggestion : listValue(saved.get("suggestions"))) {
+                    suggestions.add(castMap(suggestion));
                 }
                 for (Object account : listValue(saved.get("accounts"))) {
                     accounts.add(castMap(account));
                 }
                 nextItemId = numberValue(saved.get("nextItemId"), items.size() + 1);
                 nextOrderId = numberValue(saved.get("nextOrderId"), orders.size() + 1);
+                nextSuggestionId = numberValue(saved.get("nextSuggestionId"), suggestions.size() + 1);
             } else {
                 seedItems();
             }
-            ensureDemoAccount("ADMIN", environmentValue("CANTEEN_ADMIN_USERNAME", "admin"),
-                    environmentValue("CANTEEN_ADMIN_PASSWORD", "admin123"));
-            ensureDemoAccount("STAFF", environmentValue("CANTEEN_STAFF_USERNAME", "staff"),
-                    environmentValue("CANTEEN_STAFF_PASSWORD", "staff123"));
+            ensureDemoAccount("ADMIN", deploymentCredential("CANTEEN_ADMIN_USERNAME", "admin", false),
+                    deploymentCredential("CANTEEN_ADMIN_PASSWORD", "admin123", true));
+            ensureDemoAccount("STAFF", deploymentCredential("CANTEEN_STAFF_USERNAME", "staff", false),
+                    deploymentCredential("CANTEEN_STAFF_PASSWORD", "staff123", true));
             save();
         }
 
         synchronized List<Map<String, Object>> getItems() {
             return new ArrayList<Map<String, Object>>(items);
+        }
+
+        synchronized List<Map<String, Object>> getSuggestions(Session session) {
+            List<Map<String, Object>> result = new ArrayList<Map<String, Object>>();
+            for (Map<String, Object> suggestion : suggestions) {
+                result.add(suggestionDetails(suggestion, session.identity));
+            }
+            return result;
+        }
+
+        synchronized Map<String, Object> addSuggestion(Map<String, Object> request, String studentEmail)
+                throws IOException {
+            String name = requiredText(request.get("name"), "Enter a dish name");
+            if (name.length() > 60) {
+                throw new IllegalArgumentException("Dish name must be 60 characters or fewer");
+            }
+            String category = requiredText(request.get("category"), "Choose a category");
+            if (!Arrays.asList("Breakfast", "Lunch", "Snacks", "Drinks").contains(category)) {
+                throw new IllegalArgumentException("Choose a valid food category");
+            }
+            for (Map<String, Object> suggestion : suggestions) {
+                if (name.equalsIgnoreCase(String.valueOf(suggestion.get("name")))) {
+                    throw new IllegalArgumentException("That dish has already been suggested");
+                }
+            }
+            Map<String, Object> suggestion = new LinkedHashMap<String, Object>();
+            suggestion.put("id", String.format("SUG-%04d", nextSuggestionId++));
+            suggestion.put("name", name);
+            suggestion.put("category", category);
+            suggestion.put("voters", new ArrayList<String>());
+            suggestion.put("createdAt", Instant.now().toString());
+            suggestions.add(0, suggestion);
+            save();
+            return suggestionDetails(suggestion, studentEmail);
+        }
+
+        synchronized Map<String, Object> voteForSuggestion(String id, String studentEmail) throws IOException {
+            for (Map<String, Object> suggestion : suggestions) {
+                if (id.equals(String.valueOf(suggestion.get("id")))) {
+                    List<Object> voters = listValue(suggestion.get("voters"));
+                    if (voters.contains(studentEmail)) {
+                        throw new IllegalArgumentException("You have already voted for this dish");
+                    }
+                    voters.add(studentEmail);
+                    suggestion.put("voters", voters);
+                    save();
+                    return suggestionDetails(suggestion, studentEmail);
+                }
+            }
+            throw new IllegalArgumentException("Dish suggestion not found");
+        }
+
+        private Map<String, Object> suggestionDetails(Map<String, Object> suggestion, String studentEmail) {
+            List<Object> voters = listValue(suggestion.get("voters"));
+            Map<String, Object> details = new LinkedHashMap<String, Object>();
+            details.put("id", suggestion.get("id"));
+            details.put("name", suggestion.get("name"));
+            details.put("category", suggestion.get("category"));
+            details.put("createdAt", suggestion.get("createdAt"));
+            details.put("voteCount", voters.size());
+            details.put("hasVoted", voters.contains(studentEmail));
+            return details;
         }
 
         synchronized List<Map<String, Object>> getOrders(Session session) {
@@ -356,6 +481,7 @@ public class Main {
             }
 
             List<Map<String, Object>> orderItems = new ArrayList<Map<String, Object>>();
+            Map<String, Integer> requestedQuantities = new LinkedHashMap<String, Integer>();
             double total = 0;
             for (Object value : requestedItems) {
                 Map<String, Object> requested = castMap(value);
@@ -368,6 +494,15 @@ public class Main {
                 if (menuItem == null) {
                     throw new IllegalArgumentException("A menu item in your cart is no longer available");
                 }
+                Integer previousQuantity = requestedQuantities.get(itemId);
+                int totalQuantity = quantity + (previousQuantity == null ? 0 : previousQuantity);
+                int available = stockValue(menuItem.get("stock"));
+                if (totalQuantity > available) {
+                    throw new IllegalArgumentException(available == 0
+                            ? String.valueOf(menuItem.get("name")) + " is sold out"
+                            : "Only " + available + " portion(s) of " + menuItem.get("name") + " remain");
+                }
+                requestedQuantities.put(itemId, totalQuantity);
                 double price = decimalValue(menuItem.get("price"), 0);
                 Map<String, Object> line = new LinkedHashMap<String, Object>();
                 line.put("id", menuItem.get("id"));
@@ -387,6 +522,10 @@ public class Main {
             order.put("status", "Received");
             order.put("createdAt", Instant.now().toString());
             orders.add(0, order);
+            for (Map.Entry<String, Integer> entry : requestedQuantities.entrySet()) {
+                Map<String, Object> menuItem = findItem(entry.getKey());
+                menuItem.put("stock", stockValue(menuItem.get("stock")) - entry.getValue());
+            }
             save();
             return order;
         }
@@ -492,6 +631,7 @@ public class Main {
             String description = requiredText(request.get("description"), "Item description is required");
             String image = requiredText(request.get("image"), "Item image URL is required");
             double price = decimalValue(request.get("price"), -1);
+            int stock = stockValue(request.get("stock"));
             if (price < 0 || price > 100000) {
                 throw new IllegalArgumentException("Enter a valid non-negative price");
             }
@@ -518,6 +658,7 @@ public class Main {
             item.put("description", description);
             item.put("price", price);
             item.put("image", image);
+            item.put("stock", stock);
             save();
             return item;
         }
@@ -538,12 +679,63 @@ public class Main {
             }
             for (Map<String, Object> order : orders) {
                 if (id.equals(String.valueOf(order.get("id")))) {
+                    boolean wasCancelled = "Cancelled".equals(order.get("status"));
+                    boolean willBeCancelled = "Cancelled".equals(status);
+                    Map<String, Integer> quantities = orderItemQuantities(order);
+                    if (wasCancelled && !willBeCancelled) {
+                        for (Map.Entry<String, Integer> entry : quantities.entrySet()) {
+                            Map<String, Object> menuItem = findItem(entry.getKey());
+                            if (menuItem == null) {
+                                throw new IllegalArgumentException(
+                                        "Cannot reopen this order because a menu item is no longer available");
+                            }
+                            int available = stockValue(menuItem.get("stock"));
+                            if (entry.getValue() > available) {
+                                throw new IllegalArgumentException("Not enough " + menuItem.get("name")
+                                        + " portions remain to reopen this order");
+                            }
+                        }
+                        for (Map.Entry<String, Integer> entry : quantities.entrySet()) {
+                            Map<String, Object> menuItem = findItem(entry.getKey());
+                            menuItem.put("stock", stockValue(menuItem.get("stock")) - entry.getValue());
+                        }
+                    } else if (!wasCancelled && willBeCancelled) {
+                        for (Map.Entry<String, Integer> entry : quantities.entrySet()) {
+                            Map<String, Object> menuItem = findItem(entry.getKey());
+                            if (menuItem != null) {
+                                menuItem.put("stock", stockValue(menuItem.get("stock")) + entry.getValue());
+                            }
+                        }
+                    }
                     order.put("status", status);
                     save();
                     return order;
                 }
             }
             throw new IllegalArgumentException("Order not found");
+        }
+
+        private Map<String, Integer> orderItemQuantities(Map<String, Object> order) {
+            Map<String, Integer> quantities = new LinkedHashMap<String, Integer>();
+            for (Object value : listValue(order.get("items"))) {
+                Map<String, Object> line = castMap(value);
+                String itemId = String.valueOf(line.get("id"));
+                Integer previousQuantity = quantities.get(itemId);
+                int quantity = numberValue(line.get("quantity"), 0) + (previousQuantity == null ? 0 : previousQuantity);
+                quantities.put(itemId, quantity);
+            }
+            return quantities;
+        }
+
+        private int stockValue(Object value) {
+            if (!(value instanceof Number)) {
+                throw new IllegalArgumentException("Enter a valid whole-number stock count");
+            }
+            double count = ((Number) value).doubleValue();
+            if (count < 0 || count > 100000 || count != Math.floor(count)) {
+                throw new IllegalArgumentException("Stock count must be a whole number between 0 and 100000");
+            }
+            return (int) count;
         }
 
         private Map<String, Object> findItem(String id) {
@@ -589,15 +781,21 @@ public class Main {
             Map<String, Object> data = new LinkedHashMap<String, Object>();
             data.put("items", items);
             data.put("orders", orders);
+            data.put("suggestions", suggestions);
             data.put("accounts", accounts);
             data.put("nextItemId", nextItemId);
             data.put("nextOrderId", nextOrderId);
+            data.put("nextSuggestionId", nextSuggestionId);
             Files.write(DATA_FILE, Json.stringify(data).getBytes(StandardCharsets.UTF_8));
         }
 
         private void ensureDemoAccount(String role, String username, String password) {
             for (Map<String, Object> account : accounts) {
                 if (role.equals(account.get("role"))) {
+                    if (isRenderDeployment()) {
+                        account.put("username", username);
+                        updatePassword(account, password);
+                    }
                     return;
                 }
             }
@@ -679,6 +877,7 @@ public class Main {
             item.put("description", description);
             item.put("price", price);
             item.put("image", image);
+            item.put("stock", 1);
             items.add(item);
         }
     }

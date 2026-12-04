@@ -1,6 +1,7 @@
 const state = {
   items: [],
   orders: [],
+  suggestions: [],
   category: "All",
   search: "",
   cart: loadCart(),
@@ -12,6 +13,7 @@ const state = {
 };
 
 const byId = (id) => document.getElementById(id);
+const LOW_STOCK_THRESHOLD = 5;
 const money = (amount) => new Intl.NumberFormat("en-IN", {
   style: "currency",
   currency: "INR",
@@ -286,6 +288,11 @@ function renderMenu() {
       <div class="food-image">
         <img src="${escapeHtml(item.image)}" alt="${escapeHtml(item.name)}" loading="lazy">
         <span class="food-category">${escapeHtml(item.category)}</span>
+        ${Number(item.stock) === 0
+          ? '<span class="stock-warning sold-out">Sold out</span>'
+          : Number(item.stock) <= LOW_STOCK_THRESHOLD
+            ? `<span class="stock-warning">Only ${Number(item.stock)} left</span>`
+            : ""}
       </div>
       <div class="food-info">
         <h3>${escapeHtml(item.name)}</h3>
@@ -293,7 +300,7 @@ function renderMenu() {
         <div class="food-card-bottom">
           <span class="food-price">${money(item.price)} <small>/ serving</small></span>
           ${state.user && state.user.role === "STUDENT"
-            ? `<button class="add-button" type="button" data-add="${escapeHtml(item.id)}" aria-label="Add ${escapeHtml(item.name)} to cart">+</button>`
+            ? `<button class="add-button" type="button" data-add="${escapeHtml(item.id)}" aria-label="Add ${escapeHtml(item.name)} to cart" ${Number(item.stock) === 0 ? "disabled" : ""}>+</button>`
             : ""}
         </div>
       </div>
@@ -333,7 +340,7 @@ function renderCart() {
         <div class="quantity-control">
           <button type="button" data-quantity="${escapeHtml(item.id)}" data-change="-1" aria-label="Remove one ${escapeHtml(item.name)}">−</button>
           <span>${line.quantity}</span>
-          <button type="button" data-quantity="${escapeHtml(item.id)}" data-change="1" aria-label="Add one ${escapeHtml(item.name)}">+</button>
+          <button type="button" data-quantity="${escapeHtml(item.id)}" data-change="1" aria-label="Add one ${escapeHtml(item.name)}" ${line.quantity >= Number(item.stock) || line.quantity >= 99 ? "disabled" : ""}>+</button>
         </div>
       </div>
     `;
@@ -341,7 +348,14 @@ function renderCart() {
 }
 
 function updateCart(itemId, change) {
+  const item = state.items.find((candidate) => candidate.id === itemId);
+  if (!item) return;
   const line = state.cart.find((candidate) => candidate.id === itemId);
+  const currentQuantity = line ? line.quantity : 0;
+  if (change > 0 && currentQuantity + change > Number(item.stock)) {
+    notify(Number(item.stock) === 0 ? `${item.name} is sold out.` : `Only ${item.stock} portion(s) of ${item.name} remain.`);
+    return;
+  }
   if (line) {
     if (change > 0 && line.quantity >= 99) {
       notify("You can add up to 99 of each item.");
@@ -396,15 +410,22 @@ function renderOrders() {
 }
 
 async function loadOrders() {
-  state.orders = await api("/api/orders");
+  const [orders, suggestions] = await Promise.all([
+    api("/api/orders"),
+    api("/api/suggestions")
+  ]);
+  state.orders = orders;
+  state.suggestions = suggestions;
   renderOrders();
   renderAdminOrders();
+  renderSuggestions();
+  renderAdminDemand();
 }
 
 function renderAdminItems() {
   byId("admin-items").innerHTML = state.items.map((item) => `
     <div class="admin-item-row">
-      <div class="admin-item-name">${escapeHtml(item.name)}<small>${escapeHtml(item.category)} · ${money(item.price)}</small></div>
+      <div class="admin-item-name">${escapeHtml(item.name)}<small>${escapeHtml(item.category)} · ${money(item.price)} · ${item.stock} portions left</small></div>
       <div class="row-actions">
         <button class="small-button" type="button" data-edit="${escapeHtml(item.id)}">Edit</button>
         <button class="small-button delete" type="button" data-delete="${escapeHtml(item.id)}">Delete</button>
@@ -428,6 +449,42 @@ function renderAdminOrders() {
   `).join("") || '<div class="admin-empty">Orders will appear here after checkout.</div>';
 }
 
+function renderSuggestions() {
+  const sorted = state.suggestions.slice().sort((a, b) => b.voteCount - a.voteCount);
+  byId("suggestion-list").innerHTML = sorted.map((suggestion) => `
+    <article class="suggestion-card">
+      <div>
+        <strong>${escapeHtml(suggestion.name)}</strong>
+        <small>${escapeHtml(suggestion.category)} · ${suggestion.voteCount} ${suggestion.voteCount === 1 ? "vote" : "votes"}</small>
+      </div>
+      <button class="small-button" type="button" data-vote="${escapeHtml(suggestion.id)}" ${suggestion.hasVoted ? "disabled" : ""}>
+        ${suggestion.hasVoted ? "Voted ✓" : "Vote"}
+      </button>
+    </article>
+  `).join("") || '<div class="admin-empty">No dish ideas yet. Be the first to suggest one!</div>';
+}
+
+function renderAdminDemand() {
+  const requested = state.suggestions.slice().sort((a, b) => b.voteCount - a.voteCount);
+  byId("admin-demand-suggestions").innerHTML = requested.slice(0, 5).map((suggestion) => `
+    <div class="demand-row">
+      <span>${escapeHtml(suggestion.name)}<small>${escapeHtml(suggestion.category)}</small></span>
+      <strong>${suggestion.voteCount} ${suggestion.voteCount === 1 ? "vote" : "votes"}</strong>
+    </div>
+  `).join("") || '<div class="admin-empty">Student dish requests will appear here.</div>';
+
+  const ordered = new Map();
+  state.orders.filter((order) => order.status !== "Cancelled").forEach((order) => {
+    order.items.forEach((item) => {
+      ordered.set(item.name, (ordered.get(item.name) || 0) + Number(item.quantity));
+    });
+  });
+  const popular = Array.from(ordered.entries()).sort((a, b) => b[1] - a[1]).slice(0, 5);
+  byId("admin-popular-items").innerHTML = popular.map(([name, quantity]) => `
+    <div class="demand-row"><span>${escapeHtml(name)}</span><strong>${quantity} ordered</strong></div>
+  `).join("") || '<div class="admin-empty">Order data will appear here.</div>';
+}
+
 function resetItemForm() {
   byId("item-form").reset();
   byId("item-id").value = "";
@@ -448,6 +505,51 @@ byId("category-list").addEventListener("click", (event) => {
     chip.classList.toggle("active", chip === button)
   );
   renderMenu();
+});
+
+byId("suggestions-link").addEventListener("click", async () => {
+  try {
+    await loadOrders();
+    byId("suggestions-section").scrollIntoView({ behavior: "smooth" });
+  } catch (error) {
+    notify(error.message);
+  }
+  byId("nav-links").classList.remove("open");
+});
+
+byId("suggestion-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const button = form.querySelector('button[type="submit"]');
+  button.disabled = true;
+  try {
+    const details = Object.fromEntries(new FormData(form).entries());
+    await api("/api/suggestions", {
+      method: "POST",
+      body: JSON.stringify(details)
+    });
+    form.reset();
+    await loadOrders();
+    notify("Your dish idea was added.");
+  } catch (error) {
+    notify(error.message);
+  } finally {
+    button.disabled = false;
+  }
+});
+
+byId("suggestion-list").addEventListener("click", async (event) => {
+  const button = event.target.closest("[data-vote]");
+  if (!button) return;
+  button.disabled = true;
+  try {
+    await api(`/api/suggestions/${encodeURIComponent(button.dataset.vote)}/vote`, { method: "POST" });
+    await loadOrders();
+    notify("Your vote has been counted.");
+  } catch (error) {
+    notify(error.message);
+    button.disabled = false;
+  }
 });
 
 byId("menu-search").addEventListener("input", (event) => {
@@ -550,6 +652,7 @@ byId("item-form").addEventListener("submit", async (event) => {
     name: byId("item-name").value.trim(),
     category: byId("item-category").value,
     price: Number(byId("item-price").value),
+    stock: Number(byId("item-stock").value),
     description: byId("item-description").value.trim(),
     image: byId("item-image").value.trim()
   };
@@ -577,6 +680,7 @@ byId("admin-items").addEventListener("click", async (event) => {
     byId("item-name").value = item.name;
     byId("item-category").value = item.category;
     byId("item-price").value = item.price;
+    byId("item-stock").value = item.stock;
     byId("item-description").value = item.description;
     byId("item-image").value = item.image;
     byId("item-form-title").textContent = "Edit menu item";
@@ -604,7 +708,7 @@ byId("admin-orders").addEventListener("change", async (event) => {
       method: "PATCH",
       body: JSON.stringify({ status: select.value })
     });
-    await loadOrders();
+    await Promise.all([loadOrders(), loadMenu()]);
     notify("Order status updated.");
   } catch (error) {
     notify(error.message);
